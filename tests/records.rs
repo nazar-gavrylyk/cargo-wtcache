@@ -363,9 +363,17 @@ shareddep\t-5d056cf2525e9ac5\t/c/build/debug/deps\t\n\
 }
 
 #[test]
-fn last_unit_line_without_newline_is_parsed() {
+fn last_unit_line_without_newline_is_ignored() {
+    // A write that failed part-way: its folders may be cut short, so it must not delete anything.
     assert_same_records(
         parse_units("app\t-c82f41ec4708e271\t/c/build/debug/deps\t"),
+        &[],
+    );
+    assert_same_records(
+        parse_units(
+            "app\t-c82f41ec4708e271\t/c/build/debug/deps\t\n\
+             app\t-540c0444b427afa7\t/c/build/debug/deps\t/c/build/debug/b",
+        ),
         &[record(
             "app",
             "-c82f41ec4708e271",

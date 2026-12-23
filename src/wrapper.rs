@@ -6,8 +6,8 @@ use crate::layout::wrapper_outputs;
 use crate::{Error, Never, Result, records};
 use std::env;
 use std::ffi::OsString;
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 
@@ -80,17 +80,37 @@ fn prepare(cmd: &mut Command, rustc_args: &[OsString]) -> Result<()> {
 }
 
 /// Append mode and a single write, so lines of parallel compiles don't interleave. A missing
-/// record would make later cleanup leak, so failing is an error.
+/// record would make later cleanup leak, so failing is an error. A line torn by a failed write
+/// is left unterminated, which `parse_units` ignores; the newline here stops the next record
+/// from merging into it.
 fn append(file: &Path, line: &str) -> Result<()> {
-    OpenOptions::new()
+    let fail = |e: io::Error| {
+        Error::new(format_args!(
+            "cannot record the unit in {}: {e}",
+            file.display()
+        ))
+    };
+    let mut f = OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(file)
-        .and_then(|mut f| f.write_all(line.as_bytes()))
-        .map_err(|e| {
-            Error::new(format_args!(
-                "cannot record the unit in {}: {e}",
-                file.display()
-            ))
-        })
+        .map_err(fail)?;
+    let lead = if ends_unterminated(&mut f).map_err(fail)? {
+        "\n"
+    } else {
+        ""
+    };
+    f.write_all(format!("{lead}{line}").as_bytes())
+        .map_err(fail)
+}
+
+fn ends_unterminated(file: &mut File) -> io::Result<bool> {
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8];
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }

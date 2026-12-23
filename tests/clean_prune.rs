@@ -549,3 +549,119 @@ fn prune_keeps_the_path_file_of_a_repo_folder_it_could_not_empty() {
     sb.tool(&sb.root, ["prune"]).success();
     assert!(!repo_dir.exists(), "{} is still there", repo_dir.display());
 }
+
+const VICTIM_EXTRA: &str = "-0123456789abcdef";
+
+/// Records a unit `victim` whose output is `libvictim<VICTIM_EXTRA>.rlib` in `out_dir`.
+fn record_victim(entry: &Entry, out_dir: &Path) {
+    let mut units = fs::read_to_string(entry.units_file()).unwrap();
+    units.push_str(&format!("victim\t{VICTIM_EXTRA}\t{}\t\n", out_dir.display()));
+    write(&entry.units_file(), &units);
+}
+
+#[test]
+fn torn_unit_lines_never_delete_the_dev_profile() {
+    let repo = built_repo("torn-unit");
+    let sb = &repo.sandbox;
+    let a = entry_for(&sb.cache, &repo.a);
+    let b = entry_for(&sb.cache, &repo.b);
+    let profile = a.shared_build_dir().join("debug");
+    let deps = profile.join("deps");
+    let dep_files = dependency_files(&a);
+    // The disk filled while the line was written: its OUT_DIR is cut inside the profile.
+    let cut = format!(
+        "victim\t{VICTIM_EXTRA}\t{}\t{}",
+        deps.display(),
+        profile.join("b").display()
+    );
+    // Unterminated in one worktree; terminated, as a later append would leave it, in the other.
+    let mut units = fs::read_to_string(b.units_file()).unwrap();
+    units.push_str(&cut);
+    write(&b.units_file(), &units);
+    let mut units = fs::read_to_string(a.units_file()).unwrap();
+    units.push_str(&format!("{cut}\n"));
+    write(&a.units_file(), &units);
+
+    remove_worktree(&repo, &repo.b);
+    sb.tool(&sb.root, ["prune"]).success();
+    sb.tool(&repo.a, ["clean"]).success();
+
+    assert!(profile.is_dir(), "{} was deleted", profile.display());
+    assert!(deps.is_dir(), "{} was deleted", deps.display());
+    assert_all_exist(&dep_files);
+}
+
+#[test]
+fn a_torn_unit_line_does_not_merge_with_the_next_record() {
+    let repo = built_repo("torn-merge");
+    let sb = &repo.sandbox;
+    let a = entry_for(&sb.cache, &repo.a);
+    let unit = units(&a).into_iter().next().unwrap();
+    let line = format!(
+        "{}\t{}\t{}\t{}",
+        unit.name, unit.extra_filename, unit.out_dir, unit.out_dir_env
+    );
+
+    sb.tool(&repo.a, ["clean"]).success();
+    // The write failed before its newline.
+    write(&a.units_file(), &line);
+    let out = sb.tool(&repo.a, ["build"]).success();
+    assert!(compiled(&out.stderr, MEMBER), "{out}");
+
+    let contents = fs::read_to_string(a.units_file()).unwrap();
+    assert!(contents.lines().any(|l| l == line), "{contents:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_keeps_the_record_of_a_file_it_could_not_delete() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = built_repo("clean-stuck");
+    let sb = &repo.sandbox;
+    let a = entry_for(&sb.cache, &repo.a);
+    let deps = a.shared_build_dir().join("debug").join("deps");
+    // A folder named like the output, whose file can't be removed.
+    let stuck = deps.join(format!("libvictim{VICTIM_EXTRA}.rlib"));
+    write(&stuck.join("file"), "");
+    record_victim(&a, &deps);
+    let set_mode = |mode| fs::set_permissions(&stuck, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    // Root ignores permissions, so the failing deletion can't be forced.
+    if fs::write(stuck.join("probe"), "").is_ok() {
+        set_mode(0o755);
+        return;
+    }
+
+    let out = sb.tool(&repo.a, ["clean"]).success();
+    // Restored before asserting so a failure doesn't leave a folder the next run can't wipe.
+    let kept_record = fs::read_to_string(a.units_file()).unwrap().contains("victim\t");
+    let still_there = stuck.exists();
+    set_mode(0o755);
+    assert!(still_there, "{} was deleted", stuck.display());
+    assert!(kept_record, "the record of the stuck file was dropped");
+    assert!(says(&out, "could not be fully deleted"), "{out}");
+
+    sb.tool(&repo.a, ["clean"]).success();
+    assert!(!stuck.exists(), "{} is still there", stuck.display());
+    assert_eq!(fs::read_to_string(a.units_file()).unwrap(), "");
+}
+
+#[test]
+fn clean_deletes_a_read_only_output() {
+    let repo = built_repo("clean-read-only");
+    let sb = &repo.sandbox;
+    let a = entry_for(&sb.cache, &repo.a);
+    let deps = a.shared_build_dir().join("debug").join("deps");
+    let victim = deps.join(format!("libvictim{VICTIM_EXTRA}.rlib"));
+    write(&victim, "");
+    let mut permissions = fs::metadata(&victim).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&victim, permissions).unwrap();
+    record_victim(&a, &deps);
+
+    let out = sb.tool(&repo.a, ["clean"]).success();
+
+    assert!(!victim.exists(), "{} was not deleted\n{out}", victim.display());
+    assert!(!says(&out, "could not be fully deleted"), "{out}");
+}

@@ -92,13 +92,35 @@ fn flag_values<'a>(
     })
 }
 
-/// Each record once, as the wrapper appends one line per compile.
+/// Each record once, as the wrapper appends one line per compile. A final line without its `\n`
+/// is a write that failed part-way: its folders may be cut short, so it is not a record.
 pub fn parse_units(contents: &str) -> Vec<UnitRecord> {
-    let records: BTreeSet<UnitRecord> = contents
+    let complete = contents.rfind('\n').map_or("", |end| &contents[..=end]);
+    let records: BTreeSet<UnitRecord> = complete
         .split_terminator('\n')
         .filter_map(parse_unit)
         .collect();
     records.into_iter().collect()
+}
+
+/// The `units` lines for `records`, in the form `unit_line` writes them.
+pub fn format_units(records: &[UnitRecord]) -> String {
+    records
+        .iter()
+        .map(|record| {
+            let out_dir_env = record
+                .out_dir_env
+                .as_deref()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            format!(
+                "{}\t{}\t{}\t{out_dir_env}\n",
+                record.name,
+                record.extra_filename,
+                record.out_dir.to_string_lossy()
+            )
+        })
+        .collect()
 }
 
 fn parse_unit(line: &str) -> Option<UnitRecord> {
