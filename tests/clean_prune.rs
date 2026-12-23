@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The spec leaves the wording open, so the count is read as the number right before `bytes`.
 fn bytes_freed(out: &Outcome) -> u64 {
@@ -133,6 +135,75 @@ fn clean_rebuilds_only_this_worktrees_crates() {
     assert!(fresh(&rebuild.stderr, DEP), "{rebuild}");
     assert!(repo.run_app(&repo.a).contains(&value_line(VALUE_A)));
     assert_fresh(sb, &repo.b);
+}
+
+const MARKER_VAR: &str = "WTCACHE_TEST_MARKER";
+/// Announces it has started, then sleeps, so `clean` can be started during the sleep.
+const SLEEPY_BUILD_SCRIPT: &str = r#"fn main() {
+    let marker = std::env::var_os("WTCACHE_TEST_MARKER").unwrap();
+    std::fs::write(&marker, "").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+}
+"#;
+
+fn start(mut cmd: Command) -> Child {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(&mut cmd).unwrap()
+}
+
+fn finish(child: Child) -> Outcome {
+    let output = child.wait_with_output().unwrap();
+    Outcome {
+        command: "background command".to_owned(),
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{} never appeared", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn clean_waits_for_a_build_running_in_its_worktree() {
+    let repo = FakeRepo::new("clean-during-build");
+    let sb = &repo.sandbox;
+    write(&repo.a.join(MEMBER).join("build.rs"), SLEEPY_BUILD_SCRIPT);
+    let marker = sb.root.join("build-script-started");
+
+    let mut build_cmd = sb.tool_command(&repo.a, ["build"]);
+    build_cmd.env(MARKER_VAR, &marker);
+    let build = start(build_cmd);
+    wait_for_file(&marker);
+    let clean = start(sb.tool_command(&repo.a, ["clean"]));
+
+    let build = finish(build).success();
+    let clean = finish(clean).success();
+    assert!(repo.run_app(&repo.a).contains(&value_line(VALUE_A)), "{build}");
+
+    // Clean ran after the build, so it saw every record the build made, including the ones
+    // appended after the sleep: their outputs are gone and the records are truncated.
+    assert!(bytes_freed(&clean) > 0, "{clean}");
+    let a = entry_for(&sb.cache, &repo.a);
+    assert_eq!(fs::read_to_string(a.units_file()).unwrap(), "");
+    assert_eq!(fs::read_to_string(a.generation_file()).unwrap().trim(), "1");
+    let shared = a.shared_build_dir();
+    let leftovers: Vec<PathBuf> = files_under(&shared)
+        .into_iter()
+        .filter(|path| {
+            let relative = path.strip_prefix(&shared).unwrap();
+            !relative.components().any(|c| c.as_os_str() == ".fingerprint")
+                && relative.to_string_lossy().contains(MEMBER)
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "records left behind: {leftovers:?}");
 }
 
 #[test]

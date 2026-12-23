@@ -40,6 +40,7 @@ pub(crate) const BUILD_DIR: &str = "build";
 pub(crate) const WORKTREES_DIR: &str = "wt";
 pub(crate) const PATH_FILE: &str = "path";
 pub(crate) const GENERATION_FILE: &str = "generation";
+pub(crate) const LOCK_FILE: &str = "lock";
 pub(crate) const INCREMENTAL_DIR: &str = "incremental";
 pub(crate) const UNITS_FILE: &str = "units";
 pub(crate) const TMP_DIR: &str = "tmp";

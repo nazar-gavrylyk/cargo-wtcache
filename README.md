@@ -62,6 +62,7 @@ One build dir per repo is passed to cargo with `--config build.build-dir=...`. E
 ## Known limits
 
 - Needs Cargo 1.91 or newer (`build.build-dir`). Tested on Linux, macOS and Windows.
+- **`clean` waits for the worktree's running builds:** a build holds a lock on its worktree until it ends, including a running app or test. A `clean` started meanwhile waits for it, and prints a line saying so.
 - **One lock per profile:** while one worktree compiles, the others wait. A dependency rebuild after a `Cargo.lock` change blocks every worktree for its whole duration. Tests release the lock while they run.
 - Path dependencies inside a worktree but excluded from the workspace are shared and can go stale.
 - Relies on how Cargo hashes the workspace wrapper path, which isn't documented and could change in a future Cargo.

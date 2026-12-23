@@ -1,8 +1,44 @@
-use crate::layout::WorktreePaths;
+use crate::layout::{LOCK_FILE, WorktreePaths};
 use crate::{Error, Result, records};
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
+
+/// Builds hold the worktree's lock shared, so they still run together; `clean` takes it
+/// exclusively, so it never deletes a wrapper copy, output or record under a running build.
+/// The lock is held as long as the returned file is open, which for a build is the whole run.
+pub fn lock_worktree(worktree: &Path, exclusive: bool) -> Result<File> {
+    create_dir(worktree)?;
+    let path = worktree.join(LOCK_FILE);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| cannot_lock(&path, e))?;
+    let attempt = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match attempt {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("cargo-wtcache: waiting for a build or clean in this worktree to finish");
+            let waited = if exclusive {
+                file.lock()
+            } else {
+                file.lock_shared()
+            };
+            waited.map_err(|e| cannot_lock(&path, e))?;
+        }
+        Err(TryLockError::Error(e)) => return Err(cannot_lock(&path, e)),
+    }
+    Ok(file)
+}
+
+fn cannot_lock(path: &Path, error: io::Error) -> Error {
+    Error::new(format_args!("cannot lock {}: {error}", path.display()))
+}
 
 pub fn prepare(paths: &WorktreePaths, worktree_root: &Path, main_clone: &Path) -> Result<()> {
     create_dir(&paths.build_dir)?;

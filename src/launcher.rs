@@ -1,4 +1,4 @@
-use crate::exec::exec;
+use crate::exec::{exec, exec_holding};
 use crate::layout::{self, Os, WorktreePaths};
 use crate::route::{Class, Route, route};
 use crate::wrapper::CLIPPY_DRIVER_VAR;
@@ -49,11 +49,16 @@ fn run_cargo(route: &Route) -> Never {
     let os = Os::current();
     let root = cache_root(&current_dir)?;
     let worktree_id = key::worktree_id(&worktree_root);
+    // Taken before the generation is read, or a `clean` could bump it and delete our wrappers.
+    let lock = cache::lock_worktree(
+        &layout::worktree_dir(&root, &repo_key, &worktree_id),
+        false,
+    )?;
     let generation =
         cache::read_generation(&layout::generation_file(&root, &repo_key, &worktree_id))?;
     let paths = layout::worktree_paths(&root, &repo_key, &worktree_id, generation, os);
     cache::prepare(&paths, &worktree_root, &main_clone)?;
-    exec(cargo_command(route, &paths)?)
+    exec_holding(cargo_command(route, &paths)?, lock)
 }
 
 /// The message to print on success.

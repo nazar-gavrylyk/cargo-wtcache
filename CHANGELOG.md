@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- `cargo wtcache clean` waits for the builds running in its worktree instead of deleting their wrapper copies, outputs and records under them. A build holds the worktree's lock for its whole run, so a `clean` during it waits, and so does a build that starts during a `clean`.
+
 ## [0.1.3] - 2026-12-23
 
 ### Changed

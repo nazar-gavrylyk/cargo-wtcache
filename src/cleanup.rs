@@ -60,6 +60,8 @@ pub(crate) fn clean(root: &Path, repo_key: &str, worktree_id: &str) -> Result<St
     if !worktree.is_dir() {
         return Ok("nothing to clean: this worktree has no cached data".to_owned());
     }
+    // Waits for a build in this worktree, which reads the generation and appends units.
+    let _lock = cache::lock_worktree(&worktree, true)?;
     // First: if anything below fails, the next build still rebuilds the own crates.
     let generation_file = worktree.join(GENERATION_FILE);
     let generation = cache::read_generation(&generation_file)? + 1;
