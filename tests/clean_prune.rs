@@ -1,5 +1,6 @@
 mod harness;
 
+use cargo_wtcache::key::{repo_key, worktree_id};
 use harness::*;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -324,8 +325,9 @@ fn prune_keeps_the_path_file_of_a_worktree_it_could_not_empty() {
     let sb = Sandbox::new("prune-stranded");
     let repo_dir = sb.cache.join("app-0123456789abcdef");
     fs::create_dir_all(repo_dir.join("build")).unwrap();
-    let wt = repo_dir.join("wt").join("fedcba9876543210");
-    write(&wt.join("path"), sb.root.join("removed").to_str().unwrap());
+    let removed = sb.root.join("removed");
+    let wt = repo_dir.join("wt").join(worktree_id(&removed));
+    write(&wt.join("path"), removed.to_str().unwrap());
     write(&wt.join("units"), "");
     let stuck = wt.join("stuck");
     write(&stuck.join("file"), "");
@@ -363,6 +365,11 @@ fn assert_records(file: &Path, dir: &Path) {
     );
 }
 
+/// The folder of a worktree recorded at `removed-worktree`, named for that path as `prepare` does.
+fn removed_worktree_folder(sb: &Sandbox) -> String {
+    worktree_id(&sb.root.join("removed-worktree"))
+}
+
 fn repo_folder(sb: &Sandbox, name: &str, clone: Option<&str>) -> PathBuf {
     let repo_dir = sb.cache.join(name);
     write(
@@ -376,7 +383,7 @@ fn repo_folder(sb: &Sandbox, name: &str, clone: Option<&str>) -> PathBuf {
     if let Some(clone) = clone {
         write(&repo_dir.join("path"), clone);
     }
-    let wt = repo_dir.join("wt").join("fedcba9876543210");
+    let wt = repo_dir.join("wt").join(removed_worktree_folder(sb));
     write(
         &wt.join("path"),
         sb.root.join("removed-worktree").to_str().unwrap(),
@@ -490,7 +497,7 @@ fn prune_keeps_a_repo_folder_that_does_not_record_its_main_clone() {
     sb.tool(&sb.root, ["prune"]).success();
 
     for repo_dir in [&unrecorded, &empty] {
-        let wt = repo_dir.join("wt").join("fedcba9876543210");
+        let wt = repo_dir.join("wt").join(removed_worktree_folder(&sb));
         assert!(!wt.exists(), "{} is still there", wt.display());
     }
     assert_all_exist(&builds);
@@ -507,12 +514,12 @@ fn prune_never_treats_a_lossily_read_path_as_gone() {
     write(
         &lossy_worktree
             .join("wt")
-            .join("fedcba9876543210")
+            .join(removed_worktree_folder(&sb))
             .join("path"),
         lossy,
     );
     let lossy_clone = repo_folder(&sb, "app-1123456789abcdef", Some(lossy));
-    fs::remove_dir_all(lossy_clone.join("wt").join("fedcba9876543210")).unwrap();
+    fs::remove_dir_all(lossy_clone.join("wt").join(removed_worktree_folder(&sb))).unwrap();
     let before = files_under(&sb.cache);
 
     sb.tool(&sb.root, ["prune"]).success();
@@ -527,7 +534,8 @@ fn prune_keeps_the_path_file_of_a_repo_folder_it_could_not_empty() {
 
     let sb = Sandbox::new("prune-stranded-repo");
     let removed = sb.root.join("removed-clone");
-    let repo_dir = repo_folder(&sb, "app-0123456789abcdef", Some(removed.to_str().unwrap()));
+    let name = repo_key(&removed);
+    let repo_dir = repo_folder(&sb, &name, Some(removed.to_str().unwrap()));
     let stuck = repo_dir.join("build").join("stuck");
     write(&stuck.join("file"), "");
     let set_mode = |mode| fs::set_permissions(&stuck, fs::Permissions::from_mode(mode)).unwrap();
@@ -548,4 +556,52 @@ fn prune_keeps_the_path_file_of_a_repo_folder_it_could_not_empty() {
 
     sb.tool(&sb.root, ["prune"]).success();
     assert!(!repo_dir.exists(), "{} is still there", repo_dir.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_with_a_newline_in_its_path_is_keyed_by_the_whole_path() {
+    // Git prints one path per line, so a newline in the path must not cut it short.
+    let sb = Sandbox::new("prune-newline");
+    let main = sb.root.join("plain");
+    write_plain_package(&main, "plain");
+    sb.git(&main, &["init", "-q"]);
+    sb.git(&main, &["add", "-A"]);
+    sb.git(&main, &["commit", "-q", "-m", "init"]);
+    let odd = sb.root.join("odd\nwt");
+    sb.git(
+        &main,
+        &["worktree", "add", "-q", "--detach", odd.to_str().unwrap()],
+    );
+    sb.tool(&odd, ["build"]).success();
+
+    let wt = sb
+        .cache
+        .join(repo_key(&main))
+        .join("wt")
+        .join(worktree_id(&odd));
+    assert_eq!(
+        fs::read_to_string(wt.join("path")).unwrap(),
+        odd.to_str().unwrap()
+    );
+
+    let out = sb.tool(&sb.root, ["prune"]).success();
+    assert!(says(&out, "nothing to prune"), "{out}");
+    assert!(wt.join("path").exists(), "the live worktree was pruned");
+}
+
+#[test]
+fn prune_keeps_a_locked_worktree_whose_folder_is_gone() {
+    // Git keeps a locked worktree's record, and a locked worktree is never pruned.
+    let repo = built_repo("prune-locked");
+    let sb = &repo.sandbox;
+    let b = entry_for(&sb.cache, &repo.b);
+    let built = recorded_files(&b);
+    sb.git(&repo.a, &["worktree", "lock", repo.b.to_str().unwrap()]);
+    fs::remove_dir_all(&repo.b).unwrap();
+
+    sb.tool(&sb.root, ["prune"]).success();
+
+    assert_all_exist(&built);
+    assert!(b.dir.exists(), "{} was pruned", b.dir.display());
 }

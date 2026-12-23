@@ -6,7 +6,7 @@ use crate::layout::{
     WORKTREES_DIR, is_generation_dir, worktree_dir,
 };
 use crate::records::{UnitRecord, parse_units};
-use crate::{Error, Result, cache, key};
+use crate::{Error, Result, cache, git, key};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -37,13 +37,32 @@ pub fn matches(record: &UnitRecord, file_name: &OsStr) -> bool {
 /// mid-creation or made by a version that didn't record it, and a folder that can't be checked
 /// may still exist. U+FFFD replaced bytes git printed that weren't UTF-8, so checking that path
 /// would check a different one.
-pub fn is_dead(dir: &Path) -> bool {
-    match fs::read_to_string(dir.join(PATH_FILE)) {
-        Ok(path) if !path.is_empty() && !path.contains('\u{FFFD}') => {
-            matches!(Path::new(&path).try_exists(), Ok(false))
-        }
-        _ => false,
+pub fn is_dead(dir: &Path, keys: &[fn(&Path) -> String]) -> bool {
+    gone_path(dir, keys).is_some()
+}
+
+/// The recorded path, if the folder is known to be gone. A relative path can't be checked
+/// (MSYS git prints `/c/src/app`, which has no drive on Windows), and a missing parent means a
+/// volume is unmounted, not deleted. The folder must be named for its path, so a `path` file
+/// edited to point elsewhere can't take a sibling's folder with it. `keys` lists the namings
+/// the folder may have: a repo folder is either a repo's or a standalone build's.
+fn gone_path(dir: &Path, keys: &[fn(&Path) -> String]) -> Option<PathBuf> {
+    let recorded = fs::read_to_string(dir.join(PATH_FILE)).ok()?;
+    if recorded.is_empty() || recorded.contains('\u{FFFD}') {
+        return None;
     }
+    let path = PathBuf::from(recorded);
+    let parent_exists = path
+        .parent()
+        .is_some_and(|parent| matches!(parent.try_exists(), Ok(true)));
+    let named_for_path = keys
+        .iter()
+        .any(|key_of| dir.file_name() == Some(OsStr::new(&key_of(&path))));
+    let gone = path.is_absolute()
+        && parent_exists
+        && named_for_path
+        && matches!(path.try_exists(), Ok(false));
+    gone.then_some(path)
 }
 
 /// `CARGO_WTCACHE_DIR` is used as-is, so a misconfigured root may hold the user's own folders.
@@ -97,7 +116,17 @@ pub(crate) fn prune(root: &Path) -> String {
     for repo in entries(root).filter(|dir| is_repo_folder(dir)) {
         let all_worktrees = repo.join(WORKTREES_DIR);
         let build_dir = repo.join(BUILD_DIR);
-        for worktree in entries(&all_worktrees).filter(|dir| is_dead(dir)) {
+        let main_clone = fs::read_to_string(repo.join(PATH_FILE))
+            .ok()
+            .map(PathBuf::from)
+            .filter(|clone| clone.is_absolute() && clone.is_dir());
+        for worktree in entries(&all_worktrees) {
+            let Some(recorded) = gone_path(&worktree, &[key::worktree_id]) else {
+                continue;
+            };
+            if !git_agrees_gone(&recorded, main_clone.as_deref()) {
+                continue;
+            }
             freed += delete_records(&worktree, &build_dir);
             freed += remove_dead(&worktree, &[PATH_FILE]);
             if !worktree.exists() {
@@ -105,7 +134,8 @@ pub(crate) fn prune(root: &Path) -> String {
             }
         }
         // While the main clone exists more worktrees are coming, and they reuse `build/`.
-        if is_dead(&repo) && entries(&all_worktrees).next().is_none() {
+        let repo_gone = is_dead(&repo, &[key::repo_key, key::standalone_key]);
+        if repo_gone && entries(&all_worktrees).next().is_none() {
             // A half-deleted repo folder is retried only while `is_repo_folder` still sees it.
             freed += remove_dead(&repo, &[BUILD_DIR, WORKTREES_DIR, PATH_FILE]);
             if !repo.exists() {
@@ -117,6 +147,22 @@ pub(crate) fn prune(root: &Path) -> String {
         return "nothing to prune: every cached worktree still exists".to_owned();
     }
     format!("pruned {worktrees} worktree(s) and {repos} repo folder(s): {freed} bytes freed")
+}
+
+/// Git has the last word on a worktree whose folder is gone: a locked one is kept, and so is one
+/// git still lists as live. Without a main clone there is nothing to ask, and a main clone git
+/// can't read keeps the worktree, as nothing is known about it.
+fn git_agrees_gone(recorded: &Path, main_clone: Option<&Path>) -> bool {
+    let Some(clone) = main_clone else {
+        return true;
+    };
+    let Some(listed) = git::list_worktrees(clone) else {
+        return false;
+    };
+    listed
+        .iter()
+        .find(|entry| entry.path.as_path() == recorded)
+        .is_none_or(|entry| entry.prunable && !entry.locked)
 }
 
 /// `last` goes after everything else, in order, each only once everything before it is gone:

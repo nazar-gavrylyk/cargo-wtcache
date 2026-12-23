@@ -1,11 +1,12 @@
 mod common;
 
 use cargo_wtcache::cleanup::{is_dead, is_repo_folder, matches, may_delete};
+use cargo_wtcache::key::worktree_id;
 use cargo_wtcache::records::UnitRecord;
 use common::scratch_dir;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn build_dir() -> PathBuf {
     std::env::temp_dir()
@@ -103,36 +104,75 @@ fn a_record_without_extra_filename_owns_no_file() {
     }
 }
 
+/// A worktree folder named for the path it records, as `prepare` makes it.
+fn recording(dir: &Path, recorded: &Path) -> PathBuf {
+    let wt = dir.join(worktree_id(recorded));
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(wt.join("path"), recorded.to_str().unwrap()).unwrap();
+    wt
+}
+
 #[test]
 fn a_worktree_whose_folder_is_gone_is_dead() {
     let dir = scratch_dir("cleanup-dead");
-    let wt = dir.join("wt");
-    fs::create_dir(&wt).unwrap();
-    fs::write(wt.join("path"), dir.join("gone").to_str().unwrap()).unwrap();
-    assert!(is_dead(&wt));
+    let wt = recording(&dir, &dir.join("gone"));
+    assert!(is_dead(&wt, &[worktree_id]));
 }
 
 #[test]
 fn a_worktree_whose_folder_exists_is_alive() {
     let dir = scratch_dir("cleanup-alive");
-    let wt = dir.join("wt");
-    fs::create_dir(&wt).unwrap();
-    fs::write(wt.join("path"), dir.to_str().unwrap()).unwrap();
-    assert!(!is_dead(&wt));
+    let alive = dir.join("alive");
+    fs::create_dir(&alive).unwrap();
+    let wt = recording(&dir, &alive);
+    assert!(!is_dead(&wt, &[worktree_id]));
 }
 
 #[test]
 fn a_worktree_without_a_path_file_is_left_alone() {
     // It may be mid-creation by a launcher that hasn't written the file yet.
     let wt = scratch_dir("cleanup-no-path");
-    assert!(!is_dead(&wt));
+    assert!(!is_dead(&wt, &[worktree_id]));
 }
 
 #[test]
 fn a_worktree_with_an_empty_path_file_is_left_alone() {
     let wt = scratch_dir("cleanup-empty-path");
     fs::write(wt.join("path"), "").unwrap();
-    assert!(!is_dead(&wt));
+    assert!(!is_dead(&wt, &[worktree_id]));
+}
+
+#[test]
+fn a_worktree_whose_path_was_read_lossily_is_left_alone() {
+    // U+FFFD stands in for bytes that weren't UTF-8, so the real folder may still exist.
+    let dir = scratch_dir("cleanup-lossy-path");
+    let wt = recording(&dir, &dir.join("gone\u{FFFD}"));
+    assert!(!is_dead(&wt, &[worktree_id]));
+}
+
+#[test]
+fn a_worktree_whose_parent_is_missing_is_left_alone() {
+    // A missing parent is an unmounted volume: the worktree may come back with it.
+    let dir = scratch_dir("cleanup-missing-parent");
+    let wt = recording(&dir, &dir.join("unmounted").join("proj"));
+    assert!(!is_dead(&wt, &[worktree_id]));
+}
+
+#[test]
+fn a_worktree_with_a_relative_recorded_path_is_never_dead() {
+    let dir = scratch_dir("cleanup-relative");
+    let wt = recording(&dir, &PathBuf::from("relative").join("proj"));
+    assert!(!is_dead(&wt, &[worktree_id]));
+}
+
+#[test]
+fn a_worktree_not_named_for_its_recorded_path_is_left_alone() {
+    // A `path` file edited to point elsewhere must not take a sibling's folder with it.
+    let dir = scratch_dir("cleanup-misnamed");
+    let wt = dir.join("0123456789abcdef");
+    fs::create_dir(&wt).unwrap();
+    fs::write(wt.join("path"), dir.join("gone").to_str().unwrap()).unwrap();
+    assert!(!is_dead(&wt, &[worktree_id]));
 }
 
 fn folder_with(scratch: &str, name: &str, subfolders: &[&str]) -> PathBuf {
@@ -167,14 +207,4 @@ fn user_folders_in_a_misconfigured_root_are_not_repo_folders() {
             "{name} with {subfolders:?}"
         );
     }
-}
-
-#[test]
-fn a_worktree_whose_path_was_read_lossily_is_left_alone() {
-    // U+FFFD stands in for bytes that weren't UTF-8, so the real folder may still exist.
-    let dir = scratch_dir("cleanup-lossy-path");
-    let wt = dir.join("wt");
-    fs::create_dir(&wt).unwrap();
-    fs::write(wt.join("path"), dir.join("gone\u{FFFD}").to_str().unwrap()).unwrap();
-    assert!(!is_dead(&wt));
 }
