@@ -11,7 +11,7 @@ use std::process::Command;
 pub fn launch(args: &[OsString]) -> Never {
     let route = route(args);
     match route.class {
-        Class::PassThrough => exec(plain_cargo(&route)),
+        Class::PassThrough => exec(plain_cargo(&route)?),
         Class::Shared | Class::Clippy | Class::Isolated => run_cargo(&route),
         Class::Clean
         | Class::Prune
@@ -40,7 +40,7 @@ fn run_cargo(route: &Route) -> Never {
             start_dir.clone(),
             start_dir.clone(),
         ),
-        None => return exec(plain_cargo(route)),
+        None => return exec(plain_cargo(route)?),
     };
     if route.class != Class::Isolated {
         refuse_existing_wrapper(route, &start_dir)?;
@@ -53,7 +53,7 @@ fn run_cargo(route: &Route) -> Never {
         cache::read_generation(&layout::generation_file(&root, &repo_key, &worktree_id))?;
     let paths = layout::worktree_paths(&root, &repo_key, &worktree_id, generation, os);
     cache::prepare(&paths, &worktree_root, &main_clone)?;
-    exec(cargo_command(route, &paths)?)
+    exec(cargo_command(route, &paths, &start_dir)?)
 }
 
 /// The message to print on success.
@@ -147,40 +147,60 @@ fn refuse_existing_wrapper(route: &Route, start_dir: &Path) -> Result<()> {
     }
 }
 
-fn cargo_command(route: &Route, paths: &WorktreePaths) -> Result<Command> {
+fn cargo_command(route: &Route, paths: &WorktreePaths, start_dir: &Path) -> Result<Command> {
     Ok(match route.class {
         Class::Shared => cargo_with_cache(route, &route.args, paths, &paths.rustc_wrapper)?,
         Class::Clippy => {
             let split = clippy::split(&route.args);
             let mut cmd = cargo_with_cache(route, &split.cargo_args, paths, &paths.clippy_wrapper)?;
             cmd.env("CLIPPY_ARGS", split.clippy_args)
-                .env(CLIPPY_DRIVER_VAR, real_clippy_driver(route)?);
+                .env(CLIPPY_DRIVER_VAR, real_clippy_driver(route, start_dir)?);
             cmd
         }
         Class::Isolated => {
             // External subcommands don't get cargo's `--config`, but do get its env.
-            let mut cmd = plain_cargo(route);
+            let mut cmd = plain_cargo(route)?;
             cmd.env("CARGO_BUILD_BUILD_DIR", &paths.isolated_dir);
             cmd
         }
-        _ => plain_cargo(route),
+        _ => plain_cargo(route)?,
     })
 }
 
-/// The cargo to run: with `+toolchain`, the rustup proxy on `PATH` resolves it;
-/// otherwise `$CARGO`, which cargo sets for subcommands.
-fn cargo(route: &Route) -> Command {
-    let program = match route.toolchain {
-        Some(_) => None,
-        None => env::var_os("CARGO").filter(|v| !v.is_empty()),
-    };
-    Command::new(program.unwrap_or_else(|| "cargo".into()))
+/// The cargo to run: with `+toolchain`, the rustup proxy on `PATH` resolves it, and `$CARGO`
+/// (the real cargo) would ignore the toolchain; otherwise `$CARGO`, which cargo sets for
+/// subcommands.
+fn cargo(route: &Route) -> Result<Command> {
+    match &route.toolchain {
+        Some(toolchain) => {
+            if !on_path("cargo") {
+                return Err(Error::new(format_args!(
+                    "`{}` runs rustup's cargo proxy from PATH, but no `cargo` is on PATH; \
+                     put the proxy first on PATH or drop `+toolchain`",
+                    toolchain.to_string_lossy()
+                )));
+            }
+            Ok(Command::new("cargo"))
+        }
+        None => {
+            let program = env::var_os("CARGO").filter(|v| !v.is_empty());
+            Ok(Command::new(program.unwrap_or_else(|| "cargo".into())))
+        }
+    }
 }
 
-fn plain_cargo(route: &Route) -> Command {
-    let mut cmd = cargo(route);
+/// Whether `PATH` has a file called `name`, found as `Command` would find it.
+fn on_path(name: &str) -> bool {
+    let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path).any(|dir| dir.join(&file).is_file())
+    })
+}
+
+fn plain_cargo(route: &Route) -> Result<Command> {
+    let mut cmd = cargo(route)?;
     cmd.args(&route.args);
-    cmd
+    Ok(cmd)
 }
 
 /// Passed as `--config`, not env vars, so programs run by `run` and `test`
@@ -191,7 +211,7 @@ fn cargo_with_cache(
     paths: &WorktreePaths,
     wrapper: &Path,
 ) -> Result<Command> {
-    let mut cmd = cargo(route);
+    let mut cmd = cargo(route)?;
     let args = match &route.toolchain {
         Some(toolchain) => {
             cmd.arg(toolchain);
@@ -217,16 +237,24 @@ fn config(key: &str, path: &Path) -> Result<String> {
     Ok(format!("{key}={}", toml::basic_string(path)))
 }
 
-fn real_clippy_driver(route: &Route) -> Result<PathBuf> {
+/// The driver of the toolchain cargo compiles with: the sysroot is asked in `dir`, the dir cargo
+/// compiles in, because rustup picks the toolchain from there.
+fn real_clippy_driver(route: &Route, dir: &Path) -> Result<PathBuf> {
     let rustc = env::var_os("RUSTC")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "rustc".into());
     let mut cmd = Command::new(&rustc);
-    cmd.args(&route.toolchain).args(["--print", "sysroot"]);
+    cmd.current_dir(dir).args(&route.toolchain).args(["--print", "sysroot"]);
     let failed = |reason: String| {
+        // With `+toolchain` the query only works through rustup's rustc proxy.
+        let proxy = match route.toolchain {
+            Some(_) => "; with +toolchain, RUSTC must be rustup's rustc proxy",
+            None => "",
+        };
         Error::new(format_args!(
-            "cannot find the toolchain's sysroot with `{} --print sysroot`: {reason}",
-            rustc.display()
+            "cannot find the toolchain's sysroot with `{} --print sysroot` in {}{proxy}: {reason}",
+            rustc.display(),
+            dir.display()
         ))
     };
     let output = cmd.output().map_err(|e| failed(e.to_string()))?;

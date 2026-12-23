@@ -3,6 +3,7 @@
 mod harness;
 
 use harness::*;
+use std::path::Path;
 
 const DENY_WARNINGS: [&str; 4] = ["clippy", "--", "-D", "warnings"];
 
@@ -93,6 +94,72 @@ fn toolchain_override_reaches_the_sysroot_query() {
         "{cargo_args:#?}"
     );
 }
+
+#[test]
+fn clippy_driver_is_resolved_in_the_dir_cargo_compiles_in_not_the_invocation_dir() {
+    // `-C` makes cargo compile in A, so the sysroot query must run in A too, not in B.
+    let repo = FakeRepo::new("clippy-driver-dir");
+    let sb = &repo.sandbox;
+    let driver = |worktree: &Path| worktree.join("sysroot/bin").join(format!("clippy-driver{EXE}"));
+    for worktree in [&repo.a, &repo.b] {
+        write(&driver(worktree), "");
+    }
+    let programs = sb.root.join("programs");
+    let fake_rustc = sb.compile_program(&programs, "fake-rustc", SYSROOT_IN_CWD_RUSTC);
+    let fake_cargo = sb.compile_program(&programs, "fake-cargo", DRIVER_RECORDING_CARGO);
+
+    run(sb
+        .tool_command(&repo.b, ["-C", repo.a.to_str().unwrap(), "clippy"])
+        .env("RUSTC", &fake_rustc)
+        .env("CARGO", &fake_cargo))
+    .success();
+
+    let used = std::fs::read_to_string(fake_cargo.with_extension("driver")).unwrap();
+    assert!(
+        same_path(Path::new(&used), &driver(&repo.a)),
+        "the driver must come from A, where cargo compiles\n{used}"
+    );
+}
+
+#[test]
+fn toolchain_with_a_rustc_that_is_not_a_rustup_proxy_is_a_clear_error() {
+    let repo = FakeRepo::new("clippy-toolchain-non-proxy");
+    let sb = &repo.sandbox;
+    let fake_rustc = sb.compile_program(
+        &sb.root.join("programs"),
+        "fake-rustc",
+        REJECTS_TOOLCHAIN_RUSTC,
+    );
+
+    let out = run(sb
+        .tool_command(&repo.a, ["+sometc", "clippy"])
+        .env("RUSTC", &fake_rustc))
+    .failure();
+    assert!(out.stderr.contains("rustup's rustc proxy"), "{out}");
+    assert!(!repo.a.join("target").exists(), "cargo must not run\n{out}");
+}
+
+/// Answers the sysroot query with `sysroot` under the dir it runs in, as a rustup proxy does
+/// for the dir's toolchain.
+const SYSROOT_IN_CWD_RUSTC: &str = r#"fn main() {
+    println!("{}", std::env::current_dir().unwrap().join("sysroot").display());
+}
+"#;
+
+/// Writes the `CARGO_WTCACHE_CLIPPY_DRIVER` it was given where `take_recorded_args` reads args.
+const DRIVER_RECORDING_CARGO: &str = r#"fn main() {
+    let driver = std::env::var_os("CARGO_WTCACHE_CLIPPY_DRIVER").unwrap_or_default();
+    let record = std::env::current_exe().unwrap().with_extension("driver");
+    std::fs::write(record, driver.to_string_lossy().as_bytes()).unwrap();
+}
+"#;
+
+/// A real rustc rejects the `+toolchain` it is given first.
+const REJECTS_TOOLCHAIN_RUSTC: &str = r#"fn main() {
+    eprintln!("error: unexpected argument '+sometc'");
+    std::process::exit(1);
+}
+"#;
 
 /// Records args where `take_recorded_args` reads them.
 const RECORD_ARGS: &str = r#"fn record_args() {
