@@ -75,15 +75,15 @@ const FAILING_GIT: &str = r#"fn main() {
 
 #[test]
 fn git_failing_for_another_reason_is_a_clear_error() {
-    let sb = Sandbox::new("git-fails");
-    let plain = sb.root.join("plain");
-    write_plain_package(&plain, "plain");
+    // Inside a repo: outside one, git is not run at all.
+    let repo = FakeRepo::new("git-fails");
+    let sb = &repo.sandbox;
     let bin = sb.root.join("bin");
     sb.compile_program(&bin, "git", FAILING_GIT);
     let fake_cargo = sb.fake_cargo(&bin);
 
     let out = run(sb
-        .tool_command(&plain, ["build"])
+        .tool_command(&repo.a, ["build"])
         .env("PATH", path_with_first(&bin))
         .env("CARGO", &fake_cargo))
     .failure();
@@ -93,6 +93,23 @@ fn git_failing_for_another_reason_is_a_clear_error() {
         !was_run(&fake_cargo),
         "must not pass through to cargo\n{out}"
     );
+}
+
+#[test]
+fn missing_git_outside_a_repo_passes_through_to_cargo() {
+    let sb = Sandbox::new("missing-git-plain");
+    let plain = sb.root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let empty_bin = sb.root.join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let fake_cargo = sb.fake_cargo(&sb.root.join("bin"));
+
+    run(sb
+        .tool_command(&plain, ["build"])
+        .env("PATH", &empty_bin)
+        .env("CARGO", &fake_cargo))
+    .success();
+    assert_eq!(take_recorded_args(&fake_cargo), ["build"]);
 }
 
 #[test]
