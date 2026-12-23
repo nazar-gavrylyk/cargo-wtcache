@@ -12,8 +12,9 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     })
 }
 
+/// The exact encoding, not lossy text: paths differing only in invalid bytes must not share a key.
 pub fn hash_path(path: &Path) -> String {
-    format!("{:016x}", fnv1a64(path.to_string_lossy().as_bytes()))
+    format!("{:016x}", fnv1a64(path.as_os_str().as_encoded_bytes()))
 }
 
 pub fn repo_key(main_clone: &Path) -> String {

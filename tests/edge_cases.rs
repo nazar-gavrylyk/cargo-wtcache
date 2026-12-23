@@ -392,3 +392,36 @@ fn unicode_escape(chars: &mut std::str::Chars, digits: usize) -> Option<char> {
     }
     char::from_u32(u32::from_str_radix(&hex, 16).ok()?)
 }
+
+#[cfg(unix)]
+#[test]
+fn a_repo_at_a_non_utf8_path_is_refused_and_caches_nothing() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let sb = Sandbox::new("non-utf8-repo");
+    let repo = sb.root.join(OsStr::from_bytes(b"repo-\xff"));
+    std::fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q"]);
+
+    let out = sb.tool(&repo, ["build"]).failure();
+
+    assert!(out.stderr.contains("not valid UTF-8"), "{out}");
+    assert!(!sb.cache.exists(), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_standalone_crate_at_a_non_utf8_path_is_refused_and_caches_nothing() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let sb = Sandbox::new("non-utf8-standalone");
+    let dir = sb.root.join(OsStr::from_bytes(b"crate-\xff"));
+    write_plain_package(&dir, "x");
+
+    let out = sb
+        .tool(&sb.root, [OsStr::new("-C"), dir.as_os_str(), OsStr::new("build")])
+        .failure();
+
+    assert!(out.stderr.contains("not valid UTF-8"), "{out}");
+    assert!(!sb.cache.exists(), "{out}");
+}

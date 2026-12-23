@@ -5,6 +5,15 @@ use std::io;
 use std::path::Path;
 
 pub fn prepare(paths: &WorktreePaths, worktree_root: &Path, main_clone: &Path) -> Result<()> {
+    // Checked before any folder is made: the `path` files are read back as text.
+    for path in [worktree_root, main_clone] {
+        if path.to_str().is_none() {
+            return Err(Error::new(format_args!(
+                "the path {} is not valid UTF-8; move it to one that is",
+                path.display()
+            )));
+        }
+    }
     create_dir(&paths.build_dir)?;
     create_dir(&paths.isolated_dir)?;
     record_path(&paths.repo_path_file, main_clone)?;

@@ -178,3 +178,32 @@ fn a_worktree_whose_path_was_read_lossily_is_left_alone() {
     fs::write(wt.join("path"), dir.join("gone\u{FFFD}").to_str().unwrap()).unwrap();
     assert!(!is_dead(&wt));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_live_worktree_at_a_non_utf8_path_is_alive() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch_dir("cleanup-live-non-utf8");
+    let live = dir.join(OsStr::from_bytes(b"live-\xff"));
+    fs::create_dir(&live).unwrap();
+    let wt = dir.join("wt");
+    fs::create_dir(&wt).unwrap();
+    fs::write(wt.join("path"), live.as_os_str().as_encoded_bytes()).unwrap();
+    assert!(!is_dead(&wt));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_file_that_is_not_utf8_is_left_alone() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch_dir("cleanup-non-utf8-path-file");
+    let wt = dir.join("wt");
+    fs::create_dir(&wt).unwrap();
+    let gone = dir.join(OsStr::from_bytes(b"gone-\xff"));
+    fs::write(wt.join("path"), gone.as_os_str().as_encoded_bytes()).unwrap();
+    assert!(!is_dead(&wt));
+}

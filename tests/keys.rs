@@ -47,14 +47,29 @@ fn hash_path_hashes_backslashes_as_written() {
 
 #[cfg(unix)]
 #[test]
-fn hash_path_converts_non_utf8_lossily() {
+fn hash_path_hashes_non_utf8_bytes_exactly() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    // b"\xff" becomes U+FFFD (bytes EF BF BD) before hashing.
-    let path = Path::new(OsStr::from_bytes(b"/tmp/bad-\xff"));
-    assert_eq!(hash_path(path), "5e400785009d6ac3");
-    assert_eq!(hash_path(path), hash_path(Path::new("/tmp/bad-\u{fffd}")));
+    let bad = Path::new(OsStr::from_bytes(b"/tmp/bad-\xff"));
+    assert_eq!(hash_path(bad), "225294010c3ef44b");
+    // Both read as U+FFFD, so lossy text would give them one key.
+    let other = Path::new(OsStr::from_bytes(b"/tmp/bad-\xfe"));
+    assert_eq!(hash_path(other), "225293010c3ef298");
+    assert_ne!(hash_path(bad), hash_path(Path::new("/tmp/bad-\u{fffd}")));
+}
+
+#[cfg(unix)]
+#[test]
+fn paths_differing_only_in_invalid_bytes_get_different_keys() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let bad = Path::new(OsStr::from_bytes(b"/srv/wt/\xff"));
+    let other = Path::new(OsStr::from_bytes(b"/srv/wt/\xfe"));
+    assert_ne!(worktree_id(bad), worktree_id(other));
+    assert_ne!(standalone_key(bad), standalone_key(other));
+    assert_ne!(repo_key(bad), repo_key(other));
 }
 
 #[test]

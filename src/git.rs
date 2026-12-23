@@ -29,9 +29,14 @@ pub fn worktree_of(dir: &Path) -> Result<Option<Worktree>> {
             stderr.trim()
         )));
     }
-    // The paths name cache entries, so a lossy reading is enough; `cleanup::is_dead` never
-    // checks a path that lost bytes.
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Keys and the recorded `path` files need the exact path: a lossy one would merge distinct
+    // worktrees, and `cleanup::is_dead` would check a folder that isn't there.
+    let stdout = String::from_utf8(output.stdout).map_err(|_| {
+        Error::new(format_args!(
+            "the repo of {} is at a path that is not valid UTF-8; move it to one that is",
+            dir.display()
+        ))
+    })?;
     let mut lines = stdout.lines();
     match (lines.next(), lines.next()) {
         (Some(root), Some(common_dir)) => Ok(Some(Worktree {
