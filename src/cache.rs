@@ -2,7 +2,10 @@ use crate::layout::WorktreePaths;
 use crate::{Error, Result, records};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const TEMP_ATTEMPTS: u32 = 100;
 
 pub fn prepare(paths: &WorktreePaths, worktree_root: &Path, main_clone: &Path) -> Result<()> {
     create_dir(&paths.build_dir)?;
@@ -77,19 +80,42 @@ fn replace_file(
     expected: &[u8],
     fill: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut temp_name = dest.file_name().unwrap_or_default().to_owned();
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = dest.with_file_name(temp_name);
-    fill(&temp)
-        .and_then(|()| fs::rename(&temp, dest))
+    create_temp(dest)
+        .and_then(|temp| {
+            fill(&temp)
+                .and_then(|()| fs::rename(&temp, dest))
+                .inspect_err(|_| {
+                    let _ = fs::remove_file(&temp);
+                })
+        })
         .or_else(|e| {
-            let _ = fs::remove_file(&temp);
             if fs::read(dest).is_ok_and(|bytes| bytes == expected) {
                 Ok(())
             } else {
                 Err(e)
             }
         })
+}
+
+/// Another container can share this cache with the same pid, so the name is never reused:
+/// `create_new` claims it, and a clash just tries the next suffix.
+fn create_temp(dest: &Path) -> io::Result<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let mut attempt = 0;
+    loop {
+        let mut temp_name = dest.file_name().unwrap_or_default().to_owned();
+        temp_name.push(format!(".{}.{nanos}.{attempt}.tmp", std::process::id()));
+        let temp = dest.with_file_name(temp_name);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(_) => return Ok(temp),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < TEMP_ATTEMPTS => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn create_dir(dir: &Path) -> Result<()> {
@@ -99,4 +125,33 @@ pub fn create_dir(dir: &Path) -> Result<()> {
 
 fn cannot_write(path: &Path, error: io::Error) -> Error {
     Error::new(format_args!("cannot write {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_file;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Another container with the same pid may own `<name>.<pid>.tmp`; it must survive.
+    #[test]
+    fn replace_file_does_not_touch_a_pid_named_temp_it_did_not_create() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "cargo-wtcache-replace-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("generation");
+        let sentinel = dir.join(format!("generation.{}.tmp", std::process::id()));
+        fs::write(&sentinel, b"sentinel").unwrap();
+
+        replace_file(&dest, b"7", |temp| fs::write(temp, b"7")).unwrap();
+
+        assert_eq!(fs::read(&sentinel).unwrap(), b"sentinel");
+        assert_eq!(fs::read(&dest).unwrap(), b"7");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
