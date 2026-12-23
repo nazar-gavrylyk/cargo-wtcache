@@ -43,7 +43,7 @@ fn run_cargo(route: &Route) -> Never {
         None => return exec(plain_cargo(route)),
     };
     if route.class != Class::Isolated {
-        refuse_existing_wrapper(route, &start_dir)?;
+        refuse_existing_wrapper(route, &cargo_dir(route, &current_dir))?;
     }
 
     let os = Os::current();
@@ -122,26 +122,31 @@ fn cache_root(current_dir: &Path) -> Result<PathBuf> {
     Ok(current_dir.join(root))
 }
 
-/// A relative manifest path is relative to the `-C` dir, as cargo changes to it first.
-fn start_dir(route: &Route, current_dir: &Path) -> PathBuf {
-    let base = match &route.dir {
+/// Where cargo runs, and so where it reads its config: the current dir, or the `-C` dir.
+fn cargo_dir(route: &Route, current_dir: &Path) -> PathBuf {
+    match &route.dir {
         Some(dir) => current_dir.join(dir),
         None => current_dir.to_path_buf(),
-    };
+    }
+}
+
+/// A relative manifest path is relative to the `-C` dir, as cargo changes to it first.
+fn start_dir(route: &Route, current_dir: &Path) -> PathBuf {
+    let base = cargo_dir(route, current_dir);
     match route.manifest_path.as_deref().and_then(Path::parent) {
         Some(manifest_dir) if !manifest_dir.as_os_str().is_empty() => base.join(manifest_dir),
         _ => base,
     }
 }
 
-fn refuse_existing_wrapper(route: &Route, start_dir: &Path) -> Result<()> {
+fn refuse_existing_wrapper(route: &Route, cwd: &Path) -> Result<()> {
     let cargo_home = env::var_os("CARGO_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
         .ok_or_else(|| Error::new("cannot find the Cargo home folder; set CARGO_HOME"))?;
     let env = |name: &str| env::var_os(name);
-    match guard::find_wrapper(&route.args, env, start_dir, &cargo_home, None) {
+    match guard::find_wrapper(&route.args, env, cwd, &cargo_home, None) {
         Some(source) => Err(source.into()),
         None => Ok(()),
     }

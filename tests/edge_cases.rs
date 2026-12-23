@@ -229,11 +229,26 @@ fn workspace_wrapper_in_a_config_file_is_refused() {
 }
 
 #[test]
-fn guard_searches_config_from_the_manifest_dir() {
-    // Cargo itself reads config from the current dir (A), so only the guard can see B's.
-    let repo = FakeRepo::new("refuse-config-start-dir");
+fn config_in_the_manifest_dir_is_not_read() {
+    // Cargo reads config from the current dir (A), not from the manifest's dir (B).
+    let repo = FakeRepo::new("ignore-config-manifest-dir");
     let sb = &repo.sandbox;
-    let config = repo.b.join(".cargo").join("config.toml");
+    write(&repo.b.join(".cargo").join("config.toml"), WRAPPER_IN_CONFIG);
+    let manifest = repo.b.join(MEMBER).join("Cargo.toml");
+    let args = [
+        OsStr::new("build"),
+        OsStr::new("--manifest-path"),
+        manifest.as_os_str(),
+    ];
+
+    sb.tool(&repo.a, args).success();
+}
+
+#[test]
+fn config_in_the_cwd_is_refused_for_a_manifest_elsewhere() {
+    let repo = FakeRepo::new("refuse-config-cwd");
+    let sb = &repo.sandbox;
+    let config = repo.a.join(".cargo").join("config.toml");
     write(&config, WRAPPER_IN_CONFIG);
     let manifest = repo.b.join(MEMBER).join("Cargo.toml");
     let args = [
@@ -244,6 +259,42 @@ fn guard_searches_config_from_the_manifest_dir() {
 
     let out = sb.tool(&repo.a, args);
     assert_refused(&out, &config.display().to_string(), &repo.b);
+}
+
+#[test]
+fn escaped_key_in_a_config_file_is_refused() {
+    let repo = FakeRepo::new("refuse-config-escaped-key");
+    let sb = &repo.sandbox;
+    let config = repo.a.join(".cargo").join("config.toml");
+    write(
+        &config,
+        "[build]\n\"rustc-workspace-\\u0077rapper\" = \"/nonexistent/wrapper\"\n",
+    );
+
+    let out = sb.tool(&repo.a, ["build"]);
+    assert_refused(&out, &config.display().to_string(), &repo.a);
+}
+
+#[test]
+fn user_config_file_with_the_wrapper_is_refused() {
+    let repo = FakeRepo::new("refuse-config-arg-file");
+    let sb = &repo.sandbox;
+    let file = repo.a.join("wrap.toml");
+    write(&file, WRAPPER_IN_CONFIG);
+
+    let out = sb.tool(&repo.a, ["--config", "wrap.toml", "build"]);
+    assert_refused(&out, &file.display().to_string(), &repo.a);
+}
+
+#[test]
+fn user_config_with_an_empty_wrapper_is_refused() {
+    // Cargo takes the empty value as unset, which would drop the tool's wrapper.
+    let repo = FakeRepo::new("refuse-config-arg-empty");
+    let sb = &repo.sandbox;
+    let value = "build.rustc-workspace-wrapper=\"\"";
+
+    let out = sb.tool(&repo.a, ["--config", value, "build"]);
+    assert_refused(&out, value, &repo.a);
 }
 
 #[test]

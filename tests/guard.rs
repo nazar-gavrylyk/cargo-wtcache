@@ -1,6 +1,8 @@
 mod common;
 
-use cargo_wtcache::guard::{WrapperSource, config_sets_wrapper, find_wrapper};
+use cargo_wtcache::guard::{
+    WrapperSource, config_mentions_wrapper, config_sets_wrapper, find_wrapper,
+};
 use common::{env, os, scratch_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -164,19 +166,68 @@ fn config_arg_after_the_subcommand() {
 }
 
 #[test]
-fn config_arg_with_empty_value_means_unset() {
+fn config_arg_with_empty_value_is_refused() {
+    // Cargo reads the empty value as unset, and it would override the tool's wrapper.
     let d = Dirs::new("arg-empty");
+    let value = "build.rustc-workspace-wrapper=\"\"";
     assert_eq!(
-        d.find(
-            &["--config", "build.rustc-workspace-wrapper=\"\"", "build"],
-            &[]
-        ),
-        None
+        d.find(&["--config", value, "build"], &[]),
+        Some(WrapperSource::ConfigArg(value.into()))
     );
+    let value = "build.rustc-workspace-wrapper=''";
     assert_eq!(
         d.find(&["--config=build.rustc-workspace-wrapper=''", "build"], &[]),
-        None
+        Some(WrapperSource::ConfigArg(value.into()))
     );
+}
+
+#[test]
+fn config_arg_file_with_the_key_is_refused() {
+    // A `--config` value without `=` is a file, read from the cwd.
+    let d = Dirs::new("arg-file");
+    let file = d.write(&d.start, "wrap.toml", BUILD_TABLE);
+    assert_eq!(
+        d.find(&["--config", "wrap.toml", "build"], &[]),
+        Some(WrapperSource::ConfigFile(file))
+    );
+}
+
+#[test]
+fn config_arg_file_with_empty_value_is_refused() {
+    let d = Dirs::new("arg-file-empty");
+    let file = d.write(
+        &d.start,
+        "wrap.toml",
+        "[build]\nrustc-workspace-wrapper = \"\"\n",
+    );
+    assert_eq!(
+        d.find(&["--config", "wrap.toml", "build"], &[]),
+        Some(WrapperSource::ConfigFile(file))
+    );
+}
+
+#[test]
+fn config_arg_file_without_the_key_is_fine() {
+    let d = Dirs::new("arg-file-other");
+    d.write(&d.start, "jobs.toml", "[build]\njobs = 4\n");
+    assert_eq!(d.find(&["--config", "jobs.toml", "build"], &[]), None);
+}
+
+#[test]
+fn config_arg_file_is_read_from_the_cwd() {
+    // Relative to the cwd: a file of the same name beside the manifest does not count.
+    let d = Dirs::new("arg-file-cwd");
+    d.write(&d.start, "wrap.toml", BUILD_TABLE);
+    let elsewhere = d.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let found = find_wrapper(
+        &os(&["--config", "wrap.toml", "build"]),
+        env(&[]),
+        &elsewhere,
+        &d.cargo_home,
+        Some(d.root.as_path()),
+    );
+    assert_eq!(found, None);
 }
 
 #[test]
@@ -339,4 +390,45 @@ fn line_check_ignores_empty_values_comments_and_other_keys() {
     ] {
         assert!(!config_sets_wrapper(contents), "{contents:?}");
     }
+}
+
+#[test]
+fn escaped_and_literal_keys_are_the_same_key() {
+    for contents in [
+        "[build]\n\"rustc-workspace-\\u0077rapper\" = \"/w\"\n",
+        "[build]\n\"rustc-workspace-\\U00000077rapper\" = \"/w\"\n",
+        "[build]\n'rustc-workspace-wrapper' = '/w'\n",
+        "build.\"rustc-workspace-wrapper\" = \"/w\"\n",
+    ] {
+        assert!(config_sets_wrapper(contents), "{contents:?}");
+    }
+}
+
+#[test]
+fn escaped_empty_value_means_unset() {
+    assert!(!config_sets_wrapper(
+        "[build]\n\"rustc-workspace-\\u0077rapper\" = \"\"\n"
+    ));
+}
+
+#[test]
+fn hash_inside_a_string_before_the_key_is_not_a_comment() {
+    let contents = "build = { build-dir = \"a#b\", rustc-workspace-wrapper = \"/w\" }\n";
+    assert!(config_sets_wrapper(contents), "{contents:?}");
+}
+
+#[test]
+fn key_on_the_first_line_after_a_byte_order_mark_is_found() {
+    let contents = "\u{feff}rustc-workspace-wrapper = \"/w\"\n";
+    assert!(config_sets_wrapper(contents), "{contents:?}");
+}
+
+#[test]
+fn mentions_counts_an_empty_value_and_ignores_comments() {
+    assert!(config_mentions_wrapper(
+        "build.rustc-workspace-wrapper=\"\""
+    ));
+    assert!(config_mentions_wrapper("[build]\nrustc-workspace-wrapper = ''\n"));
+    assert!(!config_mentions_wrapper("[build]\n# rustc-workspace-wrapper = \"/w\"\n"));
+    assert!(!config_mentions_wrapper("build.rustc-wrapper = \"sccache\"\n"));
 }

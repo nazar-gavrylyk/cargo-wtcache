@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- A `--config` argument that sets `rustc-workspace-wrapper` is refused even when its value is empty or it comes from a config file given as `--config <path>`. Before, these overrode the worktree's own wrapper, so worktrees could share their build.
+- The wrapper check reads config from the current dir (or `-C`), as cargo does, not from the `--manifest-path` dir. A wrapper set only in the manifest's tree no longer refuses, and one in the current dir is found for a manifest elsewhere.
+- The wrapper check reads TOML-escaped keys such as `"rustc-workspace-wrapper"`.
+
 ## [0.1.3] - 2026-12-23
 
 ### Changed
