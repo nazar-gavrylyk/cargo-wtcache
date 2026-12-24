@@ -4,6 +4,8 @@
 [![CI](https://github.com/nazar-gavrylyk/cargo-wtcache/actions/workflows/ci.yml/badge.svg)](https://github.com/nazar-gavrylyk/cargo-wtcache/actions/workflows/ci.yml)
 [![license](https://img.shields.io/crates/l/cargo-wtcache.svg)](#license)
 
+> **Retired:** use [mbx (mr-boxington)](https://github.com/jdx/mr-boxington) instead. It also shares the repo's own crates across worktrees and was 2–4× faster than cargo-wtcache on warm builds in our tests. This repo is archived and no longer maintained.
+
 Share one Cargo build cache safely across all git worktrees of a repo. Dependencies build once; each worktree's own crates stay separate, so a build is never stale.
 
 ## Quick start
